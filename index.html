@@ -480,6 +480,8 @@
     albumsLimit: 4,
     artistsLimit: 8,
     historyLimit: 10,
+    // short_term = ~4 semanas | medium_term = ~6 meses | long_term = ~1 ano
+    topRange: 'short_term',
     filmsHistoryLimit: 10
   };
   // ======================================
@@ -518,9 +520,6 @@
   function hiResLetterboxd(url) {
     return url.replace(/-0-\d+-0-\d+-crop/, '-0-1000-0-1500-crop');
   }
-  function hiResLastfm(url) {
-    return url.replace(/\/i\/u\/(?:\d+x\d+|avatar\d+s|\d+s)\//, '/i/u/770x0/');
-  }
   const IMG_FALLBACK = "if(this.dataset.fb&&this.src!==this.dataset.fb){this.src=this.dataset.fb}";
   function imgTag(cls, src, hi, alt) {
     return `<img class="${cls}" src="${esc(hi)}" data-fb="${esc(src)}" onerror="${IMG_FALLBACK}" alt="${esc(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
@@ -541,21 +540,21 @@
     applyFilter();
   }
  
-  // ---------- Last.fm ----------
-  async function lfm(method, params = {}) {
-    // A chave da API fica guardada no Worker, não aqui.
-    const qs = new URLSearchParams({ method, ...params });
+  // ---------- Spotify ----------
+  // Os tokens e segredos ficam guardados no Worker (rota /spotify), nunca aqui.
+  async function spk(type, params = {}) {
+    const qs = new URLSearchParams({ type, ...params });
     const base = CONFIG.workerUrl.replace(/\/$/, '');
-    const r = await fetch(`${base}/lastfm?${qs}`);
-    if (!r.ok) throw new Error('Last.fm HTTP ' + r.status);
+    const r = await fetch(`${base}/spotify?${qs}`);
+    if (!r.ok) throw new Error('Spotify HTTP ' + r.status);
     const j = await r.json();
-    if (j.error) throw new Error(j.message);
+    if (j.error) throw new Error(j.message || j.error);
     return j;
   }
- 
+
   // Tempo relativo em português ("há 5 min")
-  function timeAgo(uts) {
-    const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(uts));
+  function timeAgo(iso) {
+    const diff = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
     if (diff < 60) return 'agora há pouco';
     const min = Math.floor(diff / 60);
     if (min < 60) return `há ${min} min`;
@@ -568,34 +567,30 @@
   // Última faixa (bloco "Agora") + histórico das últimas músicas
   async function loadRecent(silent = false) {
     try {
-      const rt = await lfm('user.getrecenttracks', { limit: CONFIG.historyLimit });
-      const tracks = [].concat(rt.recenttracks.track || []).slice(0, CONFIG.historyLimit);
+      const rt = await spk('recent', { limit: CONFIG.historyLimit });
+      const tracks = (rt.tracks || []).slice(0, CONFIG.historyLimit);
       if (!tracks.length) return;
 
       const t = tracks[0];
-      const live = t['@attr'] && t['@attr'].nowplaying === 'true';
-      $('#agora-music-label').textContent = live ? 'Ouvindo agora' : 'Ouvido por último';
-      $('#agora-music-work').innerHTML = `${esc(t.name)}<br>${esc(t.artist['#text'] || t.artist.name)}`;
+      $('#agora-music-label').textContent = t.live ? 'Ouvindo agora' : 'Ouvido por último';
+      $('#agora-music-work').innerHTML = `${esc(t.name)}<br>${esc(t.artist)}`;
 
-      const PH = '2a96cbd8b46e442fc41c2b86b821562f';
       const items = tracks.map(tr => {
-        const isLive = tr['@attr'] && tr['@attr'].nowplaying === 'true';
-        const when = isLive ? '<span class="when live">agora</span>'
-          : `<span class="when">${tr.date ? esc(timeAgo(tr.date.uts)) : ''}</span>`;
-        const img = (tr.image || []).slice().reverse().find(i => i['#text'] && !i['#text'].includes(PH));
-        const thumb = img
-          ? `<img class="thumb" src="${esc(img['#text'])}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+        const when = tr.live ? '<span class="when live">agora</span>'
+          : `<span class="when">${tr.playedAt ? esc(timeAgo(tr.playedAt)) : ''}</span>`;
+        const thumb = tr.image
+          ? `<img class="thumb" src="${esc(tr.image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
           : `<div class="thumb empty" aria-hidden="true">♪</div>`;
-        return `<li class="${isLive ? 'is-live' : ''}">
+        return `<li class="${tr.live ? 'is-live' : ''}">
           ${thumb}
           <div class="track"><a href="${esc(tr.url)}" target="_blank" rel="noopener">${esc(tr.name)}</a>
-            <span>${esc(tr.artist['#text'] || tr.artist.name)}</span></div>
+            <span>${esc(tr.artist)}</span></div>
           ${when}
         </li>`;
       }).join('');
 
       const card = makeCard('color-card list-card history-card', 'musica', `
-        <div class="post-meta mono"><span>Last.fm</span><span>Últimas ${tracks.length}</span></div>
+        <div class="post-meta mono"><span>Spotify</span><span>Últimas ${tracks.length}</span></div>
         <h3 class="post-title">Histórico recente</h3>
         <ul class="history-list">${items}</ul>`);
 
@@ -603,62 +598,57 @@
       if (old) old.replaceWith(card); else grid.prepend(card);
       applyFilter();
     } catch (e) {
-      console.warn('Last.fm (recentes):', e);
-      if (!silent) showNote('Last.fm', 'Erro ao buscar o histórico: ' + e.message);
+      console.warn('Spotify (recentes):', e);
+      if (!silent) showNote('Spotify', 'Erro ao buscar o histórico: ' + e.message);
     }
   }
 
-  async function loadLastfm() {
+  async function loadSpotify() {
     if (!CONFIG.workerUrl) {
-      showNote('Last.fm', 'Preencha workerUrl no CONFIG do script.');
+      showNote('Spotify', 'Preencha workerUrl no CONFIG do script.');
       return;
     }
- 
+
     await loadRecent();
- 
+
     try {
-      const tr = await lfm('user.gettopartists', { period: '1month', limit: CONFIG.artistsLimit });
-      const artists = [].concat(tr.topartists.artist || []);
+      const tr = await spk('artists', { range: CONFIG.topRange, limit: CONFIG.artistsLimit });
+      const artists = tr.artists || [];
       if (artists.length) {
-        const max = Math.max(...artists.map(a => Number(a.playcount) || 0), 1);
+        // O Spotify não informa nº de plays: a barra reflete a posição no ranking.
+        const n = artists.length;
         const items = artists.map((a, i) => `<li>
             <span class="n">${String(i + 1).padStart(2, '0')}</span>
             <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a>
-            <span class="c">${esc(a.playcount)}×</span>
-            <div class="bar" aria-hidden="true"><i style="width:${Math.round((Number(a.playcount) || 0) / max * 100)}%"></i></div>
+            <span class="c"></span>
+            <div class="bar" aria-hidden="true"><i style="width:${Math.round((n - i) / n * 100)}%"></i></div>
           </li>`).join('');
         grid.prepend(makeCard('color-card list-card', 'musica', `
-          <div class="post-meta mono"><span>Last.fm</span><span>30 dias</span></div>
+          <div class="post-meta mono"><span>Spotify</span><span>4 semanas</span></div>
           <h3 class="post-title">Artistas mais ouvidos</h3>
           <ul class="rank-list">${items}</ul>`));
         applyFilter();
       }
-    } catch (e) { console.warn('Last.fm (artistas):', e); showNote('Last.fm', 'Erro ao buscar os artistas: ' + e.message); }
- 
+    } catch (e) { console.warn('Spotify (artistas):', e); showNote('Spotify', 'Erro ao buscar os artistas: ' + e.message); }
+
     try {
-      const ta = await lfm('user.gettopalbums', { period: '1month', limit: CONFIG.albumsLimit });
-      const albums = [].concat(ta.topalbums.album || []);
+      const ta = await spk('albums', { range: CONFIG.topRange, limit: CONFIG.albumsLimit });
+      const albums = ta.albums || [];
       if (!albums.length) return;
-      const PLACEHOLDER = '2a96cbd8b46e442fc41c2b86b821562f';
-      const cards = albums.map(a => {
-        const imgs = a.image || [];
-        const big = imgs.slice().reverse().find(i => i['#text'] && !i['#text'].includes(PLACEHOLDER));
-        const cover = big ? big['#text'] : '';
-        return makeCard('art-card', 'musica', `
-          ${cover
-            ? imgTag('poster cover', cover, hiResLastfm(cover), 'Capa de ' + a.name)
+      const cards = albums.map(a => makeCard('art-card', 'musica', `
+          ${a.image
+            ? imgTag('poster cover', a.image, a.image, 'Capa de ' + a.name)
             : `<div class="art music" aria-hidden="true"></div>`}
           <div class="post-body">
-            <div class="post-meta mono"><span>Música · Last.fm</span><span>${esc(a.playcount)} plays</span></div>
+            <div class="post-meta mono"><span>Música · Spotify</span><span>${esc(a.count)} ${a.count === 1 ? 'faixa' : 'faixas'} no top</span></div>
             <h3 class="post-title"><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.name)}</a></h3>
-            <p class="mono">${esc(a.artist.name)}</p>
-          </div>`);
-      });
+            <p class="mono">${esc(a.artist)}</p>
+          </div>`));
       grid.prepend(...cards);
       applyFilter();
-    } catch (e) { console.warn('Last.fm (álbuns):', e); showNote('Last.fm', 'Erro ao buscar os álbuns: ' + e.message); }
+    } catch (e) { console.warn('Spotify (álbuns):', e); showNote('Spotify', 'Erro ao buscar os álbuns: ' + e.message); }
   }
- 
+
   // ---------- Letterboxd ----------
   function parseFilm(item) {
     const m = item.title.match(/^(.*), (\d{4})(?: - (.*))?$/);
@@ -785,7 +775,7 @@
   setInterval(() => { if (!document.hidden && CONFIG.workerUrl) loadRecent(true); }, 60 * 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && CONFIG.workerUrl) loadRecent(true); });
 
-  Promise.allSettled([loadLastfm(), loadLetterboxd()]).then(() => {
+  Promise.allSettled([loadSpotify(), loadLetterboxd()]).then(() => {
     if (!grid.children.length) grid.innerHTML = '<p class="mono">Nada para mostrar ainda. Confira o CONFIG no script.</p>';
   });
 </script>
